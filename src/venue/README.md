@@ -47,8 +47,10 @@ Run them with `node --test "test/mm/edge/*.test.ts"`.
 - `accepted` with a terminal status (CANCEL/FILLED/EXPIRED/REJECT/FAILED) is NOT live.
 - A whole-request refusal (4xx other than 408, or a connection that never opened) means nothing was submitted; only
   then is a placement a plain failure.
-- `cancel` treats 404 and terminal 409 as gone; `409 PLACE_*/PENDING/UNKNOWN` as still settling (retry later). It
-  classifies by `AgaraError.status`/`code`, never by message text.
+- `cancel` treats terminal 409 as gone and `409 PLACE_*/PENDING/UNKNOWN` as still settling (retry later). A 404 is
+  not proof of absence: it reads the order by id (`classifyLookup`, `src/sm/acct.ts`) and reports it gone only on a
+  terminal or rejected status; still open, it cancels again; anything else stays unresolved for the next account
+  read. It classifies by `AgaraError.status`/`code`, never by message text.
 - `cancelAll` reuses one `request_id` for up to 5 attempts; still unknown is a thrown failure, never a success.
   Shutdown must not be reported confirmed after it.
 - A stream reconnect or gap only emits `{ type: "gap" }` (re-read state); it never cancels quotes.

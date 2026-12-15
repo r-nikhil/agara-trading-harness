@@ -222,8 +222,8 @@ queue: a cancel pacer set too slow queues cancels for seconds while the venue co
 ## Cancel semantics
 
 - Cancel by uuid or hash. Carry the venue id you aimed at through the result.
-- Cancel 404 does not prove the order is gone. The maker client's cancel loop in `src/venue/agara.ts` still
-  treats it as gone: harden this before reuse (the adapter's conformance case says "check").
+- Cancel 404 does not prove the order is gone. The maker client's cancel loop in `src/venue/agara.ts` reads the
+  order after a 404 and closes it only on a terminal status (the adapter's conformance case says "check").
 - Cancel-all on `/order/v1` returns `200 COMPLETED` with a count, or `202 CANCEL_UNKNOWN`. Reuse the same
   `request_id` to resolve that sweep; a new sweep needs a new id. A placement still in validation can land
   after COMPLETED, so a flat proof needs draining, the REST lag, two empty reads a gap apart and a final sweep

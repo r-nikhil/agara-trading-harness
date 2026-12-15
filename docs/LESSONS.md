@@ -200,7 +200,7 @@ An HTTP/2 stream refusal halted the trader for an order that never existed.
 
 **O4. A 404 on lookup or cancel does not prove an order is gone.**
 Repeated 404s on lookup by hash were once used to retire a submission whose outcome was still unknown.
-**Harness:** the adapter treats a lookup 404 as unknown (`src/venue-api/agara.ts`). Not fixed in the maker's venue client: `cancelOrder` handling in `src/venue/agara.ts` still treats a cancel 404 as gone.
+**Harness:** the adapter treats a lookup 404 as unknown (`src/venue-api/agara.ts`). The maker's venue client (`cancel` in `src/venue/agara.ts`) reads the order after a cancel 404 and closes it only on a terminal status (test `test/mm/edge/cancel-404.test.ts`).
 
 **O5. Fills can arrive before the placement reply.**
 A full fill that arrived before the reply created a phantom resting bid; coverage reported two sides while the venue had no bid.

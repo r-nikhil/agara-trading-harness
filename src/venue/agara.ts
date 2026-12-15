@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { AgaraError, AgaraRestClient, AgaraStream, OrderSigner, channels, eventEnds, parseLpTerms, parseMarket } from "../exchange/index.ts";
 import type { ExchangeEnv, Frame, MarketInfo, PlacementResult, SignedOrderEntry } from "../exchange/index.ts";
 import { log } from "../log.ts";
+import { classifyLookup } from "../sm/acct.ts";
 import type { AccountEvent, Book, LiveOrder, Market, NewOrder, Outcome, PlaceResult, Position, Venue } from "../engine/types.ts";
 
 const MICRO = 1_000_000;
@@ -413,7 +414,15 @@ export class AgaraVenue implements Venue {
             if (!r.outcomeUnknown) return id;
           } catch (err) {
             const e = err instanceof AgaraError ? err : null;
-            if (e?.status === 404) return id; // the venue does not know it: gone
+            if (e?.status === 404) {
+              // A 404 is not proof the order is gone (docs/AGARA.md, the adapter's conformance table): read it and
+              // close it only on a terminal status. Still open: cancel again. Anything else stays unresolved for the
+              // next account read, which is slower but never leaves a second quote next to a live one.
+              const st = await this.cancelledByLookup(id);
+              if (st === "gone") return id;
+              if (st === "open") continue;
+              return null;
+            }
             if (e?.status === 409 && !/PLACE_|PENDING|UNKNOWN/i.test(e.code ?? "")) return id; // already filled/cancelled
             if (e?.status === 429) this.cancelPacer.penalize(10_000, retryAfterMs(e));
             if (e?.status === 409) return null; // placement still settling: retry on a later tick
@@ -424,6 +433,23 @@ export class AgaraVenue implements Venue {
       }),
     );
     return done.filter((x): x is string => x !== null);
+  }
+
+  /** After a cancel 404: read the order by id and classify it as the taker does (src/sm/acct.ts classifyLookup). */
+  private async cancelledByLookup(id: string): Promise<"gone" | "open" | "unknown"> {
+    await this.readPacer.wait();
+    let body: unknown;
+    try {
+      body = await this.rest.getOrder(id);
+    } catch (err) {
+      const e = err instanceof AgaraError ? err : null;
+      log.warn("cancel_404_lookup_failed", { status: e?.status ?? null, code: e?.code ?? null });
+      return "unknown";
+    }
+    const r = classifyLookup(200, JSON.stringify(body));
+    if (r?.kind === "rejected" || (r?.kind === "ack" && r.terminal)) return "gone";
+    if (r?.kind === "ack") return "open";
+    return "unknown";
   }
 
   async cancelAll(): Promise<void> {
