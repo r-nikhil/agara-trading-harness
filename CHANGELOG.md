@@ -3,6 +3,13 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- The maker's venue client no longer reports a cancel 404 as gone: it reads the order and closes it only on a
+  terminal status, so the maker does not re-plan a market while the old quote may still rest (lesson O4).
+
 ## [0.1.0] - 2026-12-10
 
 Initial public release.
