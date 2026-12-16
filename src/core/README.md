@@ -89,8 +89,10 @@ fsync'd before it leaves), `trader.lock` (one trader per state directory).
   any maker restart.
 - `paper` mode uses the same fill rules as the offline simulator but has no queue model and no maker reaction.
   It is a plumbing check, not evidence of edge.
-- `readEvents` tolerates a truncated last gzip member; a large compressed hour can exceed Node's maximum string
-  length, so readers stream (`src/sim/read.ts`).
+- `readEvents` tolerates a truncated last gzip member, but reports it (and unparseable lines) through `opts.gaps`;
+  `replay.ts` prints the gap counts and exits 1 when a closed file is truncated or events are missing. A truncated
+  file before a file that starts with `boot` is a crash tail and is accepted. A large compressed hour can exceed
+  Node's maximum string length, so readers stream (`src/sim/read.ts`).
 
 ## Agara-specific or unfinished
 

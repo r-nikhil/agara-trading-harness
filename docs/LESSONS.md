@@ -70,7 +70,7 @@ A slice without a boot event replayed "with zero mismatches" without ever constr
 
 **R5. A truncated file is a gap, not the end of the data.**
 The log reader stops quietly at a corrupt gzip tail. Surviving rows are not proof of complete capture.
-**Harness:** not enforced yet: `src/core/log.ts` stops silently (`ROADMAP.md`, Recording and feeds: segment files that never claim time they do not cover).
+**Harness:** `readEvents` reports truncated gzip files and unparseable lines in `gaps` (`src/core/log.ts`); `replay.ts` prints them next to the mismatch count and exits 1 when any file other than the newest is truncated (`src/core/replay.ts`). Tested in `test/core/log.test.ts` and `test/core/replay.test.ts`. A crash tail on the newest file is reported but does not fail replay.
 
 **R6. Verify an archive before retention deletes the original.**
 A busy taker log can grow by around a gigabyte a day. A capped rolling buffer deletes the oldest data whether or not it was copied anywhere.

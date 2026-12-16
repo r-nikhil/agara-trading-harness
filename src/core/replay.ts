@@ -3,11 +3,11 @@
 // The machine module's default export is a factory `(out: (line) => void) => Machine`; the default
 // is the MidPrinter. Machine output goes to --out (or stdout). Every action the machine returns is
 // compared with the `act` events that follow it in the log; mismatches are counted on stderr.
-import { closeSync, openSync, writeSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { closeSync, openSync, statSync, writeSync } from 'node:fs';
+import { relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { Action, Event, Machine } from './events.ts';
-import { readEvents } from './log.ts';
+import { readEvents, type LogGaps } from './log.ts';
 
 export type MachineFactory = (out: (line: string) => void) => Machine;
 
@@ -47,9 +47,24 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   let buf: string[] = [], size = 0;
   const flush = () => { if (buf.length) writeSync(fd, buf.join('')); buf = []; size = 0; };
   const machine = (await loadMachine(module))((line) => { buf.push(line + '\n'); if ((size += line.length) > 1 << 20) flush(); });
-  const r = replay(readEvents(path, { from: from ? Number(from) : undefined, to: to ? Number(to) : undefined }), machine);
+  const gaps: LogGaps = { truncatedFiles: [], unparsableLines: 0 };
+  const r = replay(readEvents(path, { from: from ? Number(from) : undefined, to: to ? Number(to) : undefined, gaps }), machine);
   flush();
   if (outPath) closeSync(fd);
-  console.error(`replayed ${r.events} events, ${r.acts} logged actions, ${r.mismatches} mismatches`);
-  process.exitCode = r.mismatches ? 1 : 0;
+  // A crash tail is accepted when the next file starts with a boot (or it is the newest file);
+  // a truncated closed file or missing events is a real gap in the log.
+  const isDir = statSync(path).isDirectory();
+  const closedTruncated = gaps.closedTruncatedFiles ?? [];
+  const missing = Object.entries(gaps.missingEvents ?? {});
+  const notes: string[] = [];
+  if (gaps.truncatedFiles.length) {
+    const names = gaps.truncatedFiles.map((f) => (isDir ? relative(path, f) : f));
+    notes.push(`${gaps.truncatedFiles.length} truncated ${gaps.truncatedFiles.length === 1 ? 'file' : 'files'} (${names.join(', ')})`);
+  }
+  if (gaps.unparsableLines) notes.push(`${gaps.unparsableLines} unparsable ${gaps.unparsableLines === 1 ? 'line' : 'lines'}`);
+  const suffix = notes.length ? ` [${notes.join('; ')}]` : '';
+  console.error(`replayed ${r.events} events, ${r.acts} logged actions, ${r.mismatches} mismatches${suffix}`);
+  if (closedTruncated.length) console.error(`truncated closed log file: ${closedTruncated.map((f) => (isDir ? relative(path, f) : f)).join(', ')}`);
+  for (const [f, count] of missing) console.error(`missing ${count} ${count === 1 ? 'event' : 'events'} before ${isDir ? relative(path, f) : f}`);
+  process.exitCode = r.mismatches || closedTruncated.length || missing.length ? 1 : 0;
 }

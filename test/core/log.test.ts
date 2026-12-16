@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { EventLog, listLogFiles, readEvents } from '../../src/core/log.ts';
+import { gzipSync } from 'node:zlib';
+import { EventLog, listLogFiles, readEvents, type LogGaps } from '../../src/core/log.ts';
 import type { Event } from '../../src/core/events.ts';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'evlog-'));
@@ -74,4 +75,33 @@ test('prune keeps the total under maxGb by deleting the oldest files, never the 
   const left = listLogFiles(dir).map((f) => f.path.slice(dir.length + 1));
   assert.deepEqual(left, ['2026-11-14/08.jsonl.gz']);
   assert.ok(!existsSync(join(dir, '2026-11-14', '05.jsonl.gz')));
+});
+
+test('readEvents reports a truncated file as a gap instead of ending quietly', async () => {
+  const dir = tmp();
+  const log = new EventLog(dir);
+  for (let i = 0; i < 5000; i++) log.append({ k: 'in', c: 'bybit', d: `{"i":${i},"pad":"${'abc'.repeat(i % 50)}"}` }, H5 - 50_000 + i);
+  await log.close();
+  const f = join(dir, '2026-11-14', '05.jsonl.gz');
+  const whole = readFileSync(f);
+  const clean: LogGaps = { truncatedFiles: [], unparsableLines: 0 };
+  assert.equal([...readEvents(f, { gaps: clean })].length, 5000);
+  assert.deepEqual(clean, { truncatedFiles: [], unparsableLines: 0 });
+  writeFileSync(f, whole.subarray(0, Math.floor(whole.length / 2)));
+  const gaps: LogGaps = { truncatedFiles: [], unparsableLines: 0 };
+  const got = [...readEvents(f, { gaps })];
+  assert.ok(got.length > 0 && got.length < 5000, `got ${got.length}`);
+  assert.deepEqual(gaps, { truncatedFiles: [f], unparsableLines: 0 });
+  got.forEach((e, i) => assert.equal(e.n, i + 1));
+});
+
+test('readEvents counts lines that are not JSON as gaps', () => {
+  const dir = tmp();
+  const day = join(dir, '2026-11-14');
+  mkdirSync(day, { recursive: true });
+  const f = join(day, '05.jsonl.gz');
+  writeFileSync(f, gzipSync('{"n":1,"t":1,"k":"timer"}\nnot json\n{"n":2,"t":2,"k":"timer"}\n'));
+  const gaps: LogGaps = { truncatedFiles: [], unparsableLines: 0 };
+  assert.deepEqual([...readEvents(f, { gaps })].map((e) => e.n), [1, 2]);
+  assert.deepEqual(gaps, { truncatedFiles: [], unparsableLines: 1 });
 });

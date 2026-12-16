@@ -125,17 +125,40 @@ export class EventLog {
  * handle open across calls. Covered by test/core/log.test.ts: if a Node upgrade breaks it, that
  * test fails rather than silently losing data. Multi-member files are handled by zlib itself.
  */
-function inflater(): (chunk: Buffer) => Buffer {
+function inflater(): (chunk: Buffer, flush?: number) => Buffer {
   const inf = createGunzip() as any;
   const handle = inf._handle;
   handle.close = () => {};
-  return (chunk) => {
-    try { return inf._processChunk(chunk, constants.Z_SYNC_FLUSH); } finally { inf._handle = handle; inf.removeAllListeners('error'); }
+  const ignoreError = () => {}; // errors are thrown by _processChunk; a late async emit must not crash
+  return (chunk, flush = constants.Z_SYNC_FLUSH) => {
+    try { return inf._processChunk(chunk, flush); } finally { inf._handle = handle; inf.removeAllListeners('error'); inf.on('error', ignoreError); }
   };
 }
 
-/** Complete lines of one gzip file; stops quietly at a truncated or corrupt tail. */
-export function* gzLines(path: string): Generator<string> {
+/** What a read lost: files whose gzip stream did not end cleanly, and lines that were not JSON. */
+export interface LogGaps {
+  truncatedFiles: string[];
+  unparsableLines: number;
+  /** Truncated files followed by a file whose first event is not `boot` (a real gap). */
+  closedTruncatedFiles?: string[];
+  /** Missing events before a file that does not start with `boot`, keyed by that file. */
+  missingEvents?: Record<string, number>;
+}
+
+function recordMissing(gaps: LogGaps | undefined, file: string, count: number): void {
+  if (!gaps || count <= 0) return;
+  if (!gaps.missingEvents) gaps.missingEvents = {};
+  gaps.missingEvents[file] = (gaps.missingEvents[file] ?? 0) + count;
+}
+
+function recordClosedTruncated(gaps: LogGaps | undefined, file: string): void {
+  if (!gaps) return;
+  if (!gaps.closedTruncatedFiles) gaps.closedTruncatedFiles = [];
+  gaps.closedTruncatedFiles.push(file);
+}
+
+/** Complete lines of one gzip file; stops at a truncated or corrupt tail and calls `onTruncated` for it. */
+export function* gzLines(path: string, onTruncated?: () => void): Generator<string> {
   const fd = openSync(path, 'r');
   const buf = Buffer.allocUnsafe(256 * 1024);
   const inflate = inflater();
@@ -144,30 +167,57 @@ export function* gzLines(path: string): Generator<string> {
   try {
     for (;;) {
       const got = readSync(fd, buf, 0, buf.length, null);
-      if (!got) return; // a partial last line (no newline) is dropped
+      if (!got) break; // a partial last line (no newline) is dropped
       let out: Buffer;
-      try { out = inflate(buf.subarray(0, got)); } catch { return; }
+      try { out = inflate(buf.subarray(0, got)); } catch { onTruncated?.(); return; }
       const lines = (rest + text.write(out)).split('\n');
       rest = lines.pop()!;
       yield* lines;
     }
+    // EOF: finish the stream. Z_SYNC_FLUSH accepted a file cut before its gzip trailer without an
+    // error, so only Z_FINISH tells a complete file from a truncated or corrupt one.
+    let tail: Buffer;
+    try { tail = inflate(Buffer.alloc(0), constants.Z_FINISH); } catch { onTruncated?.(); return; }
+    const lines = (rest + text.write(tail) + text.end()).split('\n');
+    rest = lines.pop()!;
+    yield* lines;
   } finally {
     closeSync(fd);
   }
 }
 
-/** Events of one file or a whole log directory in log order; `from` <= t < `to` when given. */
-export function* readEvents(path: string, opts: { from?: number; to?: number } = {}): Generator<Event> {
+/** Events of one file or a whole log directory in log order; `from` <= t < `to` when given.
+ *  If `gaps` is given, truncated files, missing events and lines that are not JSON are
+ *  recorded there. A process restart starts the next file with a `boot` event; a truncated
+ *  file before a `boot` is only a crash tail, while a truncated file before another event
+ *  is a closed gap. Missing event numbers between adjacent files are gaps too. */
+export function* readEvents(path: string, opts: { from?: number; to?: number; gaps?: LogGaps } = {}): Generator<Event> {
   const from = opts.from ?? -Infinity, to = opts.to ?? Infinity;
-  const files = statSync(path).isDirectory()
+  const gaps = opts.gaps;
+  const isDir = statSync(path).isDirectory();
+  const files = isDir
     ? listLogFiles(path).filter((f) => f.start + 3_600_000 > from && f.start < to).map((f) => f.path)
     : [path];
+  let prev: { path: string; lastN?: number; truncated: boolean } | null = null;
   for (const f of files) {
-    for (const line of gzLines(f)) {
+    let truncated = false;
+    let first: Event | undefined;
+    let lastN: number | undefined;
+    for (const line of gzLines(f, () => { truncated = true; gaps?.truncatedFiles.push(f); })) {
       if (!line) continue;
       let e: Event;
-      try { e = JSON.parse(line); } catch { continue; }
+      try { e = JSON.parse(line); } catch { if (gaps) gaps.unparsableLines++; continue; }
+      if (first === undefined) {
+        first = e;
+        if (prev) {
+          if (prev.truncated && e.k !== 'boot') recordClosedTruncated(gaps, prev.path);
+          if (e.k !== 'boot' && prev.lastN !== undefined) recordMissing(gaps, f, e.n - prev.lastN - 1);
+        }
+      }
       if (e.t >= from && e.t < to) yield e;
+      lastN = e.n;
     }
+    if (prev && prev.truncated && first === undefined) recordClosedTruncated(gaps, prev.path);
+    prev = { path: f, lastN, truncated };
   }
 }
